@@ -84,7 +84,7 @@ $g2.Controls.Add($rb200)
 
 $g3 = New-Group '3. 选择动作' 260 84
 $rbFull = New-Object System.Windows.Forms.RadioButton
-$rbFull.Text = '安装 PlaidBox + CarPlay + 开启 EAP（推荐）'
+$rbFull.Text = '安装 PlaidBox + CarPlay + EAP + 召唤 1000m（推荐）'
 $rbFull.Location = New-Object System.Drawing.Point(18, 24); $rbFull.Size = New-Object System.Drawing.Size(580, 22); $rbFull.Checked = $true
 $g3.Controls.Add($rbFull)
 $rbVerify = New-Object System.Windows.Forms.RadioButton
@@ -163,7 +163,7 @@ $btnWrite.Add_Click({
     $is200 = $rb200.Checked
     $verify = $rbVerify.Checked
     $fw = if ($is200) { '2026.26.200.11（N-2 触发，FAT32 安装盘）' } else { '2026.26.300.12（LVM 触发镜像）' }
-    $act = if ($verify) { '仅验证 root' } else { '安装 PlaidBox + CarPlay + 开启 EAP' }
+    $act = if ($verify) { '仅验证 root' } else { '安装 PlaidBox + CarPlay + EAP + 召唤 1000m' }
     $extra = if ($isMcu) { "所选平台为 MCU2（Intel Atom）：该方案未实车验证，本工具仍按所选固件版本写入。`r`n" } else { '' }
     $ans = [System.Windows.Forms.MessageBox]::Show(
         ($extra + '固件版本：' + $fw + "`r`n动作：" + $act + "`r`n`r`n将清空 磁盘 " + $disk.Number + " 的全部数据，不可恢复。确认写入？"),

@@ -187,7 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         radio200 = radio("2026.26.200.11 —— 旧固件 · N-2 触发（U 盘做成 FAT32 安装盘，会格式化）", sel: #selector(platformChanged), tag: 1)
 
         section("3. 选择动作")
-        radioFull = radio("安装 PlaidBox + CarPlay + 开启 EAP（推荐）", sel: #selector(platformChanged), tag: 0); radioFull.state = .on
+        radioFull = radio("安装 PlaidBox + CarPlay + EAP + 召唤 1000m（推荐）", sel: #selector(platformChanged), tag: 0); radioFull.state = .on
         radioVerify = radio("仅验证 root（不安装任何东西）", sel: #selector(platformChanged), tag: 1)
 
         section("4. 选择 U 盘（只列出 USB 磁盘）")
