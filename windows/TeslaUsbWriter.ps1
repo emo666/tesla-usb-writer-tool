@@ -30,6 +30,38 @@ function Get-UsbList {
     Get-Disk | Where-Object { $_.BusType -eq 'USB' -and -not $_.IsSystem -and -not $_.IsBoot } | Sort-Object Number
 }
 
+function Get-Tutorial([bool]$is200, [bool]$verify) {
+    $L = New-Object System.Collections.Generic.List[string]
+    if ($is200) {
+        $L.Add('上车操作（2026.26.200.11 及以下 · N-2 触发）：')
+        $L.Add('1) 车辆 P 档，车机屏幕亮着')
+        $L.Add('2) U 盘插手套箱里的 USB 数据口，等 5 秒')
+        $L.Add('3) 拔出 U 盘（拔出瞬间车机开始执行启动命令）')
+        $L.Add('4) 马上插回 U 盘并保持插着（插回后别再拔）')
+        $L.Add('5) 等 3~6 分钟，黑屏/重启属正常')
+        if ($verify) {
+            $L.Add('6) 验证：车机日志 /home/tesla/root-verify.log 出现 MARKER_OK 即 root 成功')
+            $L.Add('（确认成功后，再做完整一键盘即可安装 EAP / 召唤 / PlaidBox）')
+        } else {
+            $L.Add('6) 完成：EAP 出现、PlaidBox 出现（首次安装需车机有网；没网会跳过，有网后再插拔一次重试）')
+            $L.Add('以后车机重启后恢复：插 5 秒 → 拔出 → 不用插回，等约 1 分钟自动重做')
+        }
+    } else {
+        $L.Add('上车操作（2026.26.300.12 · LVM 触发镜像）：')
+        $L.Add('1) 车辆 P 档，车机屏幕亮起')
+        $L.Add('2) U 盘插手套箱里的 USB 数据口（不要用只供电的口 / 转接头）')
+        $L.Add('3) 等 1~2 分钟：屏幕会闪一下 / 短暂黑屏（UI 重启，属正常）')
+        if ($verify) {
+            $L.Add('4) 验证：车机日志 /home/tesla/root-verify.log 出现 MARKER_OK 即 root 成功')
+            $L.Add('（确认成功后，再做完整一键盘即可）')
+        } else {
+            $L.Add('4) 完成：EAP 出现；PlaidBox 出现（首次安装需车机有网，没网会跳过，有网后再插一次即可）')
+            $L.Add('补丁在内存里：车机重启 / 休眠后失效，把 U 盘再插一次即可恢复；不拔就一直有效')
+        }
+    }
+    return ($L -join "`r`n")
+}
+
 # ---- UI ----
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'Tesla 车机 U 盘刷写工具'
@@ -74,17 +106,17 @@ $g1.Controls.Add($rbMcu)
 
 $g2 = New-Group '2. 选择固件版本' 168 84
 $rb300 = New-Object System.Windows.Forms.RadioButton
-$rb300.Text = '2026.26.300.12 —— 新固件 · LVM 触发 · 已验证'
+$rb300.Text = '2026.26.300.12 —— LVM 触发 · 已验证'
 $rb300.Location = New-Object System.Drawing.Point(18, 24); $rb300.Size = New-Object System.Drawing.Size(580, 22); $rb300.Checked = $true
 $g2.Controls.Add($rb300)
 $rb200 = New-Object System.Windows.Forms.RadioButton
-$rb200.Text = '2026.26.200.11 —— 旧固件 · N-2 触发（U 盘做成 FAT32 安装盘，会格式化）'
+$rb200.Text = '2026.26.200.11 以下 —— N-2 触发（U 盘做成 FAT32 安装盘，会格式化）'
 $rb200.Location = New-Object System.Drawing.Point(18, 50); $rb200.Size = New-Object System.Drawing.Size(580, 22)
 $g2.Controls.Add($rb200)
 
 $g3 = New-Group '3. 选择动作' 260 84
 $rbFull = New-Object System.Windows.Forms.RadioButton
-$rbFull.Text = '安装 PlaidBox + CarPlay + EAP + 召唤 1000m（推荐）'
+$rbFull.Text = '安装 PlaidBox + EAP + 召唤 1000m（推荐）'
 $rbFull.Location = New-Object System.Drawing.Point(18, 24); $rbFull.Size = New-Object System.Drawing.Size(580, 22); $rbFull.Checked = $true
 $g3.Controls.Add($rbFull)
 $rbVerify = New-Object System.Windows.Forms.RadioButton
@@ -119,10 +151,16 @@ $btnWrite.Location = New-Object System.Drawing.Point(20, 462)
 $btnWrite.Size = New-Object System.Drawing.Size(620, 42)
 $form.Controls.Add($btnWrite)
 
+$btnTut = New-Object System.Windows.Forms.Button
+$btnTut.Text = '📖 上车操作教程（按当前所选版本 / 动作显示）'
+$btnTut.Location = New-Object System.Drawing.Point(20, 510)
+$btnTut.Size = New-Object System.Drawing.Size(620, 28)
+$form.Controls.Add($btnTut)
+
 $lblState = New-Object System.Windows.Forms.Label
 $lblState.Text = '就绪'
 $lblState.ForeColor = 'Gray'
-$lblState.Location = New-Object System.Drawing.Point(20, 510)
+$lblState.Location = New-Object System.Drawing.Point(20, 544)
 $lblState.Size = New-Object System.Drawing.Size(620, 20)
 $form.Controls.Add($lblState)
 
@@ -131,9 +169,16 @@ $script:logBox.Multiline = $true
 $script:logBox.ReadOnly = $true
 $script:logBox.ScrollBars = 'Vertical'
 $script:logBox.Font = New-Object System.Drawing.Font('Consolas', 9)
-$script:logBox.Location = New-Object System.Drawing.Point(20, 534)
-$script:logBox.Size = New-Object System.Drawing.Size(620, 210)
+$script:logBox.Location = New-Object System.Drawing.Point(20, 568)
+$script:logBox.Size = New-Object System.Drawing.Size(620, 190)
 $form.Controls.Add($script:logBox)
+
+$btnTut.Add_Click({
+    $is200 = $rb200.Checked
+    $verify = $rbVerify.Checked
+    $txt = Get-Tutorial ([bool]$is200) ([bool]$verify)
+    [System.Windows.Forms.MessageBox]::Show($txt, '上车操作教程', 'OK', 'Information') | Out-Null
+})
 
 $script:disks = @()
 
@@ -162,8 +207,8 @@ $btnWrite.Add_Click({
     $isMcu = $rbMcu.Checked
     $is200 = $rb200.Checked
     $verify = $rbVerify.Checked
-    $fw = if ($is200) { '2026.26.200.11（N-2 触发，FAT32 安装盘）' } else { '2026.26.300.12（LVM 触发镜像）' }
-    $act = if ($verify) { '仅验证 root' } else { '安装 PlaidBox + CarPlay + EAP + 召唤 1000m' }
+    $fw = if ($is200) { '2026.26.200.11 及以下（N-2 触发，FAT32 安装盘）' } else { '2026.26.300.12（LVM 触发镜像）' }
+    $act = if ($verify) { '仅验证 root' } else { '安装 PlaidBox + EAP + 召唤 1000m' }
     $extra = if ($isMcu) { "所选平台为 MCU2（Intel Atom）：该方案未实车验证，本工具仍按所选固件版本写入。`r`n" } else { '' }
     $ans = [System.Windows.Forms.MessageBox]::Show(
         ($extra + '固件版本：' + $fw + "`r`n动作：" + $act + "`r`n`r`n将清空 磁盘 " + $disk.Number + " 的全部数据，不可恢复。确认写入？"),
@@ -227,10 +272,9 @@ $script:DoWrite300 = {
     $fs.Flush($true); $fs.Close(); $src.Close()
     Remove-Item -LiteralPath $img -Force -ErrorAction SilentlyContinue
     $null = (& diskpart /s (Write-Rescan) 2>&1 | Out-String)
-    & $script:Log '✓ 写入完成。弹出后拔下 U 盘。'
-    & $script:Log '使用：车机 P 档亮屏 → 插上 U 盘 → 屏幕闪/黑屏重启（3~6 分钟）。'
-    & $script:Log '验证模式在车机查看 /home/tesla/root-verify.log（marker：/home/tesla/.root-verified）'
-    [System.Windows.Forms.MessageBox]::Show(('写入完成！`n使用：车机 P 档亮屏，插上 U 盘，等 3~6 分钟。'), '完成', 'OK', 'Information') | Out-Null
+    $tut = Get-Tutorial $false $verify
+    foreach ($ln in ($tut -split "`r`n")) { & $script:Log $ln }
+    [System.Windows.Forms.MessageBox]::Show(('✓ 写入完成，弹出 U 盘后上车。`r`n`r`n' + $tut), '完成 - 上车操作', 'OK', 'Information') | Out-Null
 }
 
 function Write-Rescan {
@@ -338,9 +382,9 @@ $script:DoWrite200 = {
     }
     try { Add-PartitionAccessPath -DiskNumber $devId -PartitionNumber $partNo -AssignDriveLetter -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 } catch {}
     & $script:Log ('✓ 制作完成（N-2 扇区 LBA ' + $sector + ' 已写入并回读一致）')
-    & $script:Log '使用：弹出 U 盘拔下 → 车机 P 档亮屏：插上等 5 秒 → 拔出 → 马上插回保持 → 等 3~6 分钟。'
-    & $script:Log '验证模式在车机查看 /home/tesla/root-verify.log（marker：/home/tesla/.root-verified）'
-    [System.Windows.Forms.MessageBox]::Show(('制作完成！`n弹出后拔下，插车机按说明操作。'), '完成', 'OK', 'Information') | Out-Null
+    $tut = Get-Tutorial $true $verify
+    foreach ($ln in ($tut -split "`r`n")) { & $script:Log $ln }
+    [System.Windows.Forms.MessageBox]::Show(('✓ 制作完成，弹出 U 盘后上车。`r`n`r`n' + $tut), '完成 - 上车操作', 'OK', 'Information') | Out-Null
 }
 
 & $script:Log '就绪。选择平台 / 固件版本 / 动作，插入 U 盘后点"刷新"。'

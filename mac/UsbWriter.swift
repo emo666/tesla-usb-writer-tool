@@ -183,11 +183,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         radioMCU = radio("Tesla MCU2 · Intel Atom — 实验性，未实车验证", sel: #selector(platformChanged), tag: 1)
 
         section("2. 选择固件版本")
-        radio300 = radio("2026.26.300.12 —— 新固件 · LVM 触发 · 已验证", sel: #selector(platformChanged), tag: 0); radio300.state = .on
-        radio200 = radio("2026.26.200.11 —— 旧固件 · N-2 触发（U 盘做成 FAT32 安装盘，会格式化）", sel: #selector(platformChanged), tag: 1)
+        radio300 = radio("2026.26.300.12 —— LVM 触发 · 已验证", sel: #selector(platformChanged), tag: 0); radio300.state = .on
+        radio200 = radio("2026.26.200.11 以下 —— N-2 触发（U 盘做成 FAT32 安装盘，会格式化）", sel: #selector(platformChanged), tag: 1)
 
         section("3. 选择动作")
-        radioFull = radio("安装 PlaidBox + CarPlay + EAP + 召唤 1000m（推荐）", sel: #selector(platformChanged), tag: 0); radioFull.state = .on
+        radioFull = radio("安装 PlaidBox + EAP + 召唤 1000m（推荐）", sel: #selector(platformChanged), tag: 0); radioFull.state = .on
         radioVerify = radio("仅验证 root（不安装任何东西）", sel: #selector(platformChanged), tag: 1)
 
         section("4. 选择 U 盘（只列出 USB 磁盘）")
@@ -201,7 +201,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         writeBtn = NSButton(title: "开始写入 U 盘", target: self, action: #selector(startWrite))
         writeBtn.bezelStyle = .rounded; writeBtn.font = .boldSystemFont(ofSize: 15)
         writeBtn.layer?.backgroundColor = NSColor.systemRed.cgColor
-        writeBtn.frame = NSRect(x: 24, y: y - 40, width: 592, height: 38); v.addSubview(writeBtn); y -= 52
+        writeBtn.frame = NSRect(x: 24, y: y - 40, width: 592, height: 38); v.addSubview(writeBtn); y -= 46
+
+        let tutBtn = NSButton(title: "📖 上车操作教程（按当前所选版本 / 动作显示）", target: self, action: #selector(showTutorial))
+        tutBtn.bezelStyle = .rounded; tutBtn.font = .systemFont(ofSize: 12)
+        tutBtn.frame = NSRect(x: 24, y: y - 24, width: 592, height: 24); v.addSubview(tutBtn); y -= 32
 
         let st = NSTextField(labelWithString: "就绪"); st.font = .systemFont(ofSize: 12); st.textColor = .secondaryLabelColor
         add(st, h: 16)
@@ -252,6 +256,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         }
     }
 
+    func tutorialText(is200: Bool, verify: Bool) -> String {
+        if is200 {
+            var s = "上车操作（2026.26.200.11 及以下 · N-2 触发）：\n"
+            s += "1) 车辆 P 档，车机屏幕亮着\n"
+            s += "2) U 盘插手套箱里的 USB 数据口，等 5 秒\n"
+            s += "3) 拔出 U 盘（拔出瞬间车机开始执行启动命令）\n"
+            s += "4) 马上插回 U 盘并保持插着（插回后别再拔）\n"
+            s += "5) 等 3~6 分钟，黑屏/重启属正常\n"
+            if verify {
+                s += "6) 验证：车机日志 /home/tesla/root-verify.log 出现 MARKER_OK 即 root 成功\n"
+                s += "（确认成功后，再做完整一键盘即可安装 EAP / 召唤 / PlaidBox）"
+            } else {
+                s += "6) 完成：EAP 出现、PlaidBox 出现（首次安装需车机有网；没网会跳过，有网后再插拔一次重试）\n"
+                s += "以后车机重启后恢复：插 5 秒 → 拔出 → 不用插回，等约 1 分钟自动重做"
+            }
+            return s
+        }
+        var s = "上车操作（2026.26.300.12 · LVM 触发镜像）：\n"
+        s += "1) 车辆 P 档，车机屏幕亮起\n"
+        s += "2) U 盘插手套箱里的 USB 数据口（不要用只供电的口 / 转接头）\n"
+        s += "3) 等 1~2 分钟：屏幕会闪一下 / 短暂黑屏（UI 重启，属正常）\n"
+        if verify {
+            s += "4) 验证：车机日志 /home/tesla/root-verify.log 出现 MARKER_OK 即 root 成功\n"
+            s += "（确认成功后，再做完整一键盘即可）"
+        } else {
+            s += "4) 完成：EAP 出现；PlaidBox 出现（首次安装需车机有网，没网会跳过，有网后再插一次即可）\n"
+            s += "补丁在内存里：车机重启 / 休眠后失效，把 U 盘再插一次即可恢复；不拔就一直有效"
+        }
+        return s
+    }
+
+    @objc func showTutorial() {
+        let is200 = radio200.state == .on
+        let verify = radioVerify.state == .on
+        let a = NSAlert()
+        a.messageText = "上车操作教程"
+        a.informativeText = tutorialText(is200: is200, verify: verify)
+        a.addButton(withTitle: "知道了")
+        a.runModal()
+    }
+
     @objc func startWrite() {
         guard !writing else { return }
         guard disks.count > 0, diskPopup.indexOfSelectedItem >= 0, diskPopup.indexOfSelectedItem < disks.count else {
@@ -264,7 +309,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         var extra = ""
         if isMCU { extra = "所选平台为 MCU2（Intel Atom）：该方案未实车验证，本工具仍按所选固件版本写入。\n" }
         let fw = is200 ? "2026.26.200.11（N-2 触发，U 盘会做成 FAT32 安装盘）" : "2026.26.300.12（LVM 触发镜像）"
-        let act = verify ? "仅验证 root" : "安装 PlaidBox + CarPlay + 开启 EAP"
+        let act = verify ? "仅验证 root" : "安装 PlaidBox + EAP + 召唤 1000m"
         let alert = NSAlert()
         alert.messageText = "确认写入 \(disk.dev)？"
         alert.informativeText = "\(extra)固件版本：\(fw)\n动作：\(act)\n\n将清空 \(disk.dev) 整块 U 盘的数据，不可恢复。"
@@ -322,7 +367,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         runAdmin(script, log: self.log) { ok, _ in
             do { try FileManager.default.removeItem(at: img) } catch {}
             if ok {
-                self.finish(true, tail: "U 盘已写入并弹出。使用：车机 P 档亮屏 → 插上 U 盘 → 等屏幕闪/黑屏重启（3~6 分钟）→ 车机出现配置日志。验证模式请在车机查看 /home/tesla/root-verify.log")
+                self.finish(true, tail: "✓ U 盘已写入并弹出。\n\n" + self.tutorialText(is200: false, verify: verify))
             } else {
                 self.finish(false, tail: "写入失败（若提示无法写入：到 系统设置→隐私与安全性→完全磁盘访问权限 给本 App / 终端授权后重试）")
             }
@@ -348,7 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         ]) else { self.finish(false, tail: "生成脚本失败"); return }
         runAdmin(script, log: self.log) { ok, _ in
             if ok {
-                self.finish(true, tail: "制作完成。使用：点「推出」拔下 U 盘 → 车机 P 档亮屏 → 插上等 5 秒 → 拔出 → 马上插回保持 → 等 3~6 分钟。验证模式查看车机 /home/tesla/root-verify.log")
+                self.finish(true, tail: "✓ 制作完成，弹出 U 盘后上车。\n\n" + self.tutorialText(is200: true, verify: verify))
             } else {
                 self.finish(false, tail: "制作失败（常见：未给终端/App 完全磁盘访问权限；或盘 4096 扇区不支持）")
             }
