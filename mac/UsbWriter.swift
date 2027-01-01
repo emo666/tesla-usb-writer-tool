@@ -1,0 +1,344 @@
+import Cocoa
+
+// Tesla 车机 U 盘刷写工具 (Mac 版)
+// 平台/版本/动作三选 → 列出 USB 盘 → 写入（管理员授权）→ 日志
+// 写入模式：
+//   300.12 (LVM 触发): 解压整盘镜像 → dd 写整盘
+//   200.11 (N-2 触发): 调用内置 make_usb.py（MBR+FAT32 分区 + payload + N-2 扇区）
+
+let kHasGUI = CommandLine.arguments.count == 1 || CommandLine.arguments.contains("--gui")
+
+func resURL(_ name: String) -> URL? {
+    Bundle.main.resourceURL?.appendingPathComponent(name)
+}
+
+func run(_ args: [String], timeout: TimeInterval = 60) -> (Int32, String) {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    p.arguments = args
+    let pipe = Pipe()
+    p.standardOutput = pipe
+    p.standardError = pipe
+    do { try p.run() } catch { return (127, "启动失败: \(error)") }
+    let deadline = Date().addingTimeInterval(timeout)
+    while p.isRunning && Date() < deadline { usleep(50000) }
+    if p.isRunning { p.terminate() }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    return (p.isRunning ? 124 : p.terminationStatus, String(data: data, encoding: .utf8) ?? "")
+}
+
+struct UsbDisk {
+    let dev: String        // /dev/diskN
+    let sizeBytes: Int
+    let model: String
+    let volume: String
+    var label: String {
+        let gb = Double(sizeBytes) / 1e9
+        var s = String(format: "%@ · %.1f GB · %@", dev, gb, model)
+        if !volume.isEmpty { s += " · 卷 \(volume)" }
+        return s
+    }
+}
+
+func listUsbDisks() -> [UsbDisk] {
+    let (rc, out) = run(["/usr/sbin/diskutil", "list", "-plist", "external", "physical"])
+    guard rc == 0 else { return [] }
+    guard let data = out.data(using: .utf8),
+          let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+          let all = plist as? [String: Any],
+          let disks = all["AllDisksAndPartitions"] as? [[String: Any]] else { return [] }
+    var result: [UsbDisk] = []
+    for d in disks {
+        guard let id = d["DeviceIdentifier"] as? String else { continue }
+        let dev = "/dev/" + id
+        let (rc2, out2) = run(["/usr/sbin/diskutil", "info", "-plist", dev])
+        guard rc2 == 0,
+              let d2 = out2.data(using: .utf8),
+              let p2 = try? PropertyListSerialization.propertyList(from: d2, options: [], format: nil),
+              let info = p2 as? [String: Any] else { continue }
+        if info["Internal"] as? Bool == true { continue }
+        if info["WholeDisk"] as? Bool != true { continue }
+        let bus = (info["BusProtocol"] as? String ?? "").uppercased()
+        let rem = info["RemovableMedia"] as? Bool == true || info["RemovableMediaOrUSB"] as? Bool == true
+        guard bus.hasPrefix("USB") || rem else { continue }
+        let size = info["TotalSize"] as? Int ?? (info["TotalSize"] as? NSNumber)?.intValue ?? 0
+        if size < 300_000_000 { continue }             // 至少 ~300MB
+        if size > 600_000_000_000 { continue }         // >600GB 视为硬盘，排除
+        let model = info["Device / Media Name"] as? String ?? info["MediaName"] as? String ?? "?"
+        let volume = (d["VolumeName"] as? String) ?? ((d["Partitions"] as? [[String: Any]])?.first?["VolumeName"] as? String) ?? ""
+        result.append(UsbDisk(dev: dev, sizeBytes: size, model: model.trimmingCharacters(in: .whitespaces), volume: volume))
+    }
+    return result
+}
+
+func shellQuote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+
+func makeAdminScript(_ lines: [String]) -> String? {
+    let dir = FileManager.default.temporaryDirectory
+    let path = dir.appendingPathComponent("tesla-usb-\(Int(Date().timeIntervalSince1970)).sh")
+    let body = "#!/bin/bash\nset -e\nexport PATH=/usr/sbin:/usr/bin:/sbin:/bin:$PATH\n" + lines.joined(separator: "\n") + "\n"
+    do {
+        try body.data(using: .utf8)!.write(to: path)
+        let _ = run(["/bin/chmod", "755", path.path])
+        return path.path
+    } catch { return nil }
+}
+
+func runAdmin(_ scriptPath: String, log: @escaping (String) -> Void, done: @escaping (Bool, String) -> Void) {
+    DispatchQueue.global(qos: .userInitiated).async {
+        log("→ 等待管理员授权（输入开机密码）…")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        p.arguments = ["-e", "do shell script \(shellQuote("bash \(shellQuote(scriptPath))")) with administrator privileges"]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+        var outData = Data()
+        pipe.fileHandleForReading.readabilityHandler = { h in
+            let chunk = h.availableData
+            if chunk.count > 0 {
+                outData.append(chunk)
+                if let s = String(data: chunk, encoding: .utf8) { log(s) }
+            }
+        }
+        do { try p.run() } catch { done(false, "授权执行失败: \(error)"); return }
+        p.waitUntilExit()
+        pipe.fileHandleForReading.readabilityHandler = nil
+        let rest = pipe.fileHandleForReading.readDataToEndOfFile()
+        outData.append(rest)
+        let text = String(data: outData, encoding: .utf8) ?? ""
+        done(p.terminationStatus == 0, text)
+    }
+}
+
+// ---------- UI ----------
+final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
+    var window: NSWindow!
+    var radioAMD: NSButton!, radioMCU: NSButton!
+    var radio300: NSButton!, radio200: NSButton!
+    var radioFull: NSButton!, radioVerify: NSButton!
+    var diskPopup: NSPopUpButton!
+    var disks: [UsbDisk] = []
+    var logView: NSTextView!
+    var writeBtn: NSButton!
+    var writing = false
+
+    func log(_ s: String) {
+        DispatchQueue.main.async {
+            let df = DateFormatter(); df.dateFormat = "[HH:mm:ss] "
+            self.logView.textStorage?.append(NSAttributedString(string: df.string(from: Date()) + s + "\n"))
+            self.logView.scrollRangeToVisible(NSRange(location: (self.logView.string as NSString).length, length: 0))
+        }
+    }
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 760),
+                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        win.title = "Tesla 车机 U 盘刷写工具"
+        win.center()
+        let v = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 760))
+        var y: CGFloat = 728
+
+        func add(_ t: NSTextField, h: CGFloat) { t.frame = NSRect(x: 24, y: y - h, width: 592, height: h); v.addSubview(t); y -= h + 4 }
+
+        let title = NSTextField(labelWithString: "Tesla 车机 U 盘刷写工具")
+        title.font = .boldSystemFont(ofSize: 20); add(title, h: 26)
+        let sub = NSTextField(wrappingLabelWithString: "平台/版本怎么看：车机屏幕 → 设置 → 软件 → 额外车辆信息（处理器 / 固件版本）")
+        sub.font = .systemFont(ofSize: 12); sub.textColor = .secondaryLabelColor; add(sub, h: 30)
+
+        func radio(_ title: String, sel: Selector?, tag: Int) -> NSButton {
+            let b = NSButton(title: title, target: self, action: sel)
+            b.setButtonType(.radio); b.tag = tag
+            b.font = .systemFont(ofSize: 13)
+            b.frame = NSRect(x: 40, y: y - 18, width: 560, height: 18); v.addSubview(b); y -= 21
+            return b
+        }
+        func section(_ s: String) {
+            let l = NSTextField(labelWithString: s); l.font = .boldSystemFont(ofSize: 13)
+            add(l, h: 18)
+        }
+
+        section("1. 选择车机平台")
+        radioAMD = radio("Tesla INFOZ · AMD Ryzen — 已验证", sel: #selector(platformChanged), tag: 0); radioAMD.state = .on
+        radioMCU = radio("Tesla MCU2 · Intel Atom — 实验性，未实车验证", sel: #selector(platformChanged), tag: 1)
+
+        section("2. 选择固件版本")
+        radio300 = radio("2026.26.300.12 —— 新固件 · LVM 触发 · 已验证", sel: #selector(platformChanged), tag: 0); radio300.state = .on
+        radio200 = radio("2026.26.200.11 —— 旧固件 · N-2 触发（U 盘做成 FAT32 安装盘，会格式化）", sel: #selector(platformChanged), tag: 1)
+
+        section("3. 选择动作")
+        radioFull = radio("安装 PlaidBox + CarPlay + 开启 EAP（推荐）", sel: #selector(platformChanged), tag: 0); radioFull.state = .on
+        radioVerify = radio("仅验证 root（不安装任何东西）", sel: #selector(platformChanged), tag: 1)
+
+        section("4. 选择 U 盘（只列出 USB 磁盘）")
+        diskPopup = NSPopUpButton(frame: NSRect(x: 40, y: y - 26, width: 460, height: 26)); v.addSubview(diskPopup); y -= 30
+        let refresh = NSButton(title: "刷新", target: self, action: #selector(refreshDisks))
+        refresh.bezelStyle = .rounded; refresh.frame = NSRect(x: 510, y: y + 2, width: 80, height: 26); v.addSubview(refresh); y -= 10
+
+        let warn = NSTextField(wrappingLabelWithString: "⚠ 写入会清空整块 U 盘；写入后系统提示「需要格式化」属正常现象，请勿格式化。")
+        warn.font = .systemFont(ofSize: 12); warn.textColor = .systemOrange; add(warn, h: 30)
+
+        writeBtn = NSButton(title: "开始写入 U 盘", target: self, action: #selector(startWrite))
+        writeBtn.bezelStyle = .rounded; writeBtn.font = .boldSystemFont(ofSize: 15)
+        writeBtn.layer?.backgroundColor = NSColor.systemRed.cgColor
+        writeBtn.frame = NSRect(x: 24, y: y - 40, width: 592, height: 38); v.addSubview(writeBtn); y -= 52
+
+        let st = NSTextField(labelWithString: "就绪"); st.font = .systemFont(ofSize: 12); st.textColor = .secondaryLabelColor
+        add(st, h: 16)
+
+        let sv = NSScrollView(frame: NSRect(x: 24, y: 16, width: 592, height: y - 20))
+        sv.hasVerticalScroller = true; sv.borderType = .bezelBorder
+        logView = NSTextView(frame: sv.bounds)
+        logView.isEditable = false; logView.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        logView.autoresizingMask = [.width]
+        sv.documentView = logView
+        v.addSubview(sv)
+
+        win.contentView = v
+        window = win
+        NSApp.activate(ignoringOtherApps: true)
+        win.makeKeyAndOrderFront(nil)
+        refreshDisks()
+        log("就绪。请选择平台 / 固件版本 / 动作，插入 U 盘后点「刷新」。")
+    }
+
+    @objc func platformChanged() {}
+    @objc func refreshDisks() {
+        diskPopup.removeAllItems()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ds = listUsbDisks()
+            DispatchQueue.main.async {
+                self.disks = ds
+                if ds.isEmpty {
+                    self.diskPopup.addItem(withTitle: "未发现 USB 磁盘，请插入 U 盘后点「刷新」")
+                    self.diskPopup.isEnabled = false
+                } else {
+                    self.diskPopup.isEnabled = true
+                    for d in ds { self.diskPopup.addItem(withTitle: d.label) }
+                }
+            }
+        }
+    }
+
+    @objc func startWrite() {
+        guard !writing else { return }
+        guard disks.count > 0, diskPopup.indexOfSelectedItem >= 0, diskPopup.indexOfSelectedItem < disks.count else {
+            log("✗ 请先选择一支 U 盘"); return
+        }
+        let disk = disks[diskPopup.indexOfSelectedItem]
+        let isMCU = radioMCU.state == .on
+        let is200 = radio200.state == .on
+        let verify = radioVerify.state == .on
+        var extra = ""
+        if isMCU { extra = "所选平台为 MCU2（Intel Atom）：该方案未实车验证，本工具仍按所选固件版本写入。\n" }
+        let fw = is200 ? "2026.26.200.11（N-2 触发，U 盘会做成 FAT32 安装盘）" : "2026.26.300.12（LVM 触发镜像）"
+        let act = verify ? "仅验证 root" : "安装 PlaidBox + CarPlay + 开启 EAP"
+        let alert = NSAlert()
+        alert.messageText = "确认写入 \(disk.dev)？"
+        alert.informativeText = "\(extra)固件版本：\(fw)\n动作：\(act)\n\n将清空 \(disk.dev) 整块 U 盘的数据，不可恢复。"
+        alert.addButton(withTitle: "写入")
+        alert.addButton(withTitle: "取消")
+        alert.alertStyle = .warning
+        let r = alert.runModal()
+        guard r == .alertFirstButtonReturn else { log("已取消"); return }
+
+        writing = true
+        writeBtn.isEnabled = false
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            if is200 { self.write200(disk: disk, verify: verify) }
+            else { self.write300(disk: disk, verify: verify) }
+        }
+    }
+
+    func finish(_ ok: Bool, tail: String) {
+        DispatchQueue.main.async {
+            self.writing = false
+            self.writeBtn.isEnabled = true
+            self.log(ok ? "✓ 完成" : "✗ 失败")
+            if !tail.isEmpty { self.log(tail) }
+            if ok {
+                let a = NSAlert()
+                a.messageText = "制作完成"
+                a.informativeText = tail.isEmpty ? "可以拔下 U 盘了。" : tail
+                a.runModal()
+            }
+        }
+    }
+
+    // 300.12：解压镜像 → dd 整盘 → 弹出
+    func write300(disk: UsbDisk, verify: Bool) {
+        let resName = verify ? "usb-30012-verify.img.gz" : "usb-30012-full.img.gz"
+        guard let res = resURL(resName) else {
+            self.finish(false, tail: "缺少资源文件 \(resName)（App 包不完整）"); return
+        }
+        self.log("→ 解压镜像 \(resName) …")
+        let img = FileManager.default.temporaryDirectory.appendingPathComponent("tesla-usb-30012.img")
+        let (rc2, out2) = run(["/bin/sh", "-c", "gzip -dc \(shellQuote(res.path)) > \(shellQuote(img.path))"], timeout: 300)
+        if rc2 != 0 { self.finish(false, tail: "解压失败: \(out2)"); return }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: img.path)
+        let sz = (attrs?[.size] as? NSNumber)?.intValue ?? 0
+        guard sz == 134_217_728 else {
+            self.finish(false, tail: "解压后镜像大小异常（\(sz) B，应为 134217728 B）"); return
+        }
+        self.log("→ 镜像就绪（128 MiB）。开始写入 \(disk.dev) …（约 30–90 秒，请勿拔盘）")
+        guard let script = makeAdminScript([
+            "dd if=\(shellQuote(img.path)) of=\(shellQuote(disk.dev.replacingOccurrences(of: "/dev/disk", with: "/dev/rdisk"))) bs=1m conv=sync",
+            "sync",
+            "diskutil eject \(disk.dev) || true"
+        ]) else { self.finish(false, tail: "生成写入脚本失败"); return }
+        runAdmin(script, log: self.log) { ok, _ in
+            do { try FileManager.default.removeItem(at: img) } catch {}
+            if ok {
+                self.finish(true, tail: "U 盘已写入并弹出。使用：车机 P 档亮屏 → 插上 U 盘 → 等屏幕闪/黑屏重启（3~6 分钟）→ 车机出现配置日志。验证模式请在车机查看 /home/tesla/root-verify.log")
+            } else {
+                self.finish(false, tail: "写入失败（若提示无法写入：到 系统设置→隐私与安全性→完全磁盘访问权限 给本 App / 终端授权后重试）")
+            }
+        }
+    }
+
+    // 200.11：调用内置 make_usb.py
+    func write200(disk: UsbDisk, verify: Bool) {
+        guard let res = resURL("") else { self.finish(false, tail: "资源目录缺失"); return }
+        let payload = verify ? res.appendingPathComponent("payload20011-verify") : res.appendingPathComponent("payload20011-full")
+        guard let mk = resURL("make_usb.py") else { self.finish(false, tail: "缺少 make_usb.py"); return }
+        // 检查 python3
+        let (prc, _) = run(["/usr/bin/python3", "-c", "import plistlib"])
+        guard prc == 0 else {
+            self.finish(false, tail: "系统缺少 python3（安装 Xcode Command Line Tools：xcode-select --install）"); return
+        }
+        self.log("→ 开始制作 200.11 配置盘（分区 + payload + N-2 扇区）…")
+        let bk = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/tesla-usb-backups")
+        try? FileManager.default.createDirectory(at: bk, withIntermediateDirectories: true)
+        guard let script = makeAdminScript([
+            "export TESLA_USB_BACKUP_DIR=\(shellQuote(bk.path))",
+            "/usr/bin/python3 \(shellQuote(mk.path)) \(disk.dev) --yes --payload-dir \(shellQuote(payload.path))"
+        ]) else { self.finish(false, tail: "生成脚本失败"); return }
+        runAdmin(script, log: self.log) { ok, _ in
+            if ok {
+                self.finish(true, tail: "制作完成。使用：点「推出」拔下 U 盘 → 车机 P 档亮屏 → 插上等 5 秒 → 拔出 → 马上插回保持 → 等 3~6 分钟。验证模式查看车机 /home/tesla/root-verify.log")
+            } else {
+                self.finish(false, tail: "制作失败（常见：未给终端/App 完全磁盘访问权限；或盘 4096 扇区不支持）")
+            }
+        }
+    }
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+let delegate = AppDelegate()
+app.delegate = delegate
+
+if !kHasGUI {
+    // CLI 自检模式
+    let arg = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ""
+    if arg == "--list" {
+        let ds = listUsbDisks()
+        if ds.isEmpty { print("未发现 USB 磁盘") } else { ds.forEach { print($0.label) } }
+        exit(0)
+    }
+    if arg == "--selftest" {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { print("GUI selftest ok"); exit(0) }
+    }
+}
+app.run()
