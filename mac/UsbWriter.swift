@@ -122,6 +122,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
     var logView: NSTextView!
     var writeBtn: NSButton!
     var writing = false
+    var demoMode = false
+    var shotPath: String?
+
+    func takeScreenshot() {
+        guard let path = shotPath, let cv = window.contentView else { exit(0) }
+        let bounds = cv.bounds
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(bounds.width * 2), pixelsHigh: Int(bounds.height * 2),
+                                   bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                   colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        rep.size = bounds.size
+        cv.cacheDisplay(in: bounds, to: rep)
+        if let png = rep.representation(using: .png, properties: [:]) {
+            do { try png.write(to: URL(fileURLWithPath: path)); print("shot saved \(path)") }
+            catch { print("shot write failed: \(error)") }
+        } else { print("shot failed") }
+        exit(0)
+    }
 
     func log(_ s: String) {
         DispatchQueue.main.async {
@@ -198,7 +215,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         window = win
         NSApp.activate(ignoringOtherApps: true)
         win.makeKeyAndOrderFront(nil)
-        refreshDisks()
+        if demoMode {
+            disks = [
+                UsbDisk(dev: "/dev/disk4", sizeBytes: 31_500_000_000, model: "SanDisk Ultra USB 3.0", volume: "SANDISK"),
+                UsbDisk(dev: "/dev/disk5", sizeBytes: 15_400_000_000, model: "Kingston DataTraveler", volume: "KINGSTON"),
+            ]
+            diskPopup.removeAllItems()
+            diskPopup.isEnabled = true
+            for d in disks { diskPopup.addItem(withTitle: d.label) }
+            diskPopup.selectItem(at: 0)
+            log("发现 2 支 USB 磁盘（演示数据）")
+        } else {
+            refreshDisks()
+        }
         log("就绪。请选择平台 / 固件版本 / 动作，插入 U 盘后点「刷新」。")
     }
 
@@ -329,16 +358,25 @@ app.setActivationPolicy(.regular)
 let delegate = AppDelegate()
 app.delegate = delegate
 
+let cliArg = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ""
 if !kHasGUI {
-    // CLI 自检模式
-    let arg = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ""
-    if arg == "--list" {
+    if cliArg == "--list" {
         let ds = listUsbDisks()
         if ds.isEmpty { print("未发现 USB 磁盘") } else { ds.forEach { print($0.label) } }
         exit(0)
     }
-    if arg == "--selftest" {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { print("GUI selftest ok"); exit(0) }
+}
+let shotPath: String? = {
+    if let i = CommandLine.arguments.firstIndex(of: "--screenshot"), i + 1 < CommandLine.arguments.count {
+        return CommandLine.arguments[i + 1]
     }
+    return nil
+}()
+if let sp = shotPath {
+    delegate.demoMode = true
+    delegate.shotPath = sp
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { delegate.takeScreenshot() }
+} else if cliArg == "--selftest" {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { print("GUI selftest ok"); exit(0) }
 }
 app.run()
