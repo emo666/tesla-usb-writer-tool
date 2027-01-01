@@ -127,6 +127,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
 
     func takeScreenshot() {
         guard let path = shotPath, let cv = window.contentView else { exit(0) }
+        window.contentView?.layoutSubtreeIfNeeded()
+        cv.wantsLayer = true
+        cv.layer?.backgroundColor = NSColor.white.cgColor
         let bounds = cv.bounds
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(bounds.width * 2), pixelsHigh: Int(bounds.height * 2),
                                    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -355,6 +358,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
+app.appearance = NSAppearance(named: .aqua)
 let delegate = AppDelegate()
 app.delegate = delegate
 
