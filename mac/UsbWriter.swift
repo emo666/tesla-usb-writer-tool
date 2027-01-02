@@ -166,11 +166,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         let sub = NSTextField(wrappingLabelWithString: "平台/版本怎么看：车机屏幕 → 设置 → 软件 → 额外车辆信息（处理器 / 固件版本）")
         sub.font = .systemFont(ofSize: 12); sub.textColor = .secondaryLabelColor; add(sub, h: 30)
 
-        func radio(_ title: String, sel: Selector?, tag: Int) -> NSButton {
+        // AppKit 的 radio 按钮按“同一父视图”自动成组：每组必须放进独立容器，否则三组会互相排斥（只能选一个）
+        func radioGroup(_ rows: Int) -> NSView {
+            let rh: CGFloat = 21
+            let h = CGFloat(rows) * rh + 2
+            let gv = NSView(frame: NSRect(x: 0, y: y - h, width: 640, height: h))
+            gv.autoresizingMask = []
+            v.addSubview(gv); y -= h + 2
+            return gv
+        }
+        func radio(_ title: String, sel: Selector?, tag: Int, in group: NSView, row: Int, rows: Int) -> NSButton {
             let b = NSButton(title: title, target: self, action: sel)
             b.setButtonType(.radio); b.tag = tag
             b.font = .systemFont(ofSize: 13)
-            b.frame = NSRect(x: 40, y: y - 18, width: 560, height: 18); v.addSubview(b); y -= 21
+            b.frame = NSRect(x: 40, y: CGFloat(rows - 1 - row) * 21, width: 560, height: 18)
+            group.addSubview(b)
             return b
         }
         func section(_ s: String) {
@@ -179,16 +189,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         }
 
         section("1. 选择车机平台")
-        radioAMD = radio("Tesla INFOZ · AMD Ryzen — 已验证", sel: #selector(platformChanged), tag: 0); radioAMD.state = .on
-        radioMCU = radio("Tesla MCU2 · Intel Atom — 实验性，未实车验证", sel: #selector(platformChanged), tag: 1)
+        let gp = radioGroup(2)
+        radioAMD = radio("Tesla INFOZ · AMD Ryzen — 已验证", sel: #selector(platformChanged), tag: 0, in: gp, row: 0, rows: 2); radioAMD.state = .on
+        radioMCU = radio("Tesla MCU2 · Intel Atom — 实验性，未实车验证", sel: #selector(platformChanged), tag: 1, in: gp, row: 1, rows: 2)
 
         section("2. 选择固件版本")
-        radio300 = radio("2026.26.300.12 —— LVM 触发 · 已验证", sel: #selector(platformChanged), tag: 0); radio300.state = .on
-        radio200 = radio("2026.26.200.11 以下 —— N-2 触发（U 盘做成 FAT32 安装盘，会格式化）", sel: #selector(platformChanged), tag: 1)
+        let gf = radioGroup(2)
+        radio300 = radio("2026.26.300.12 —— LVM 触发 · 已验证", sel: #selector(platformChanged), tag: 0, in: gf, row: 0, rows: 2); radio300.state = .on
+        radio200 = radio("2026.26.200.11 以下 —— N-2 触发（U 盘做成 FAT32 安装盘，会格式化）", sel: #selector(platformChanged), tag: 1, in: gf, row: 1, rows: 2)
 
         section("3. 选择动作")
-        radioFull = radio("安装 PlaidBox + EAP + 召唤 1000m（推荐）", sel: #selector(platformChanged), tag: 0); radioFull.state = .on
-        radioVerify = radio("仅验证 root（不安装任何东西）", sel: #selector(platformChanged), tag: 1)
+        let ga = radioGroup(2)
+        radioFull = radio("安装 PlaidBox + EAP + 召唤 1000m（推荐）", sel: #selector(platformChanged), tag: 0, in: ga, row: 0, rows: 2); radioFull.state = .on
+        radioVerify = radio("仅验证 root（不安装任何东西）", sel: #selector(platformChanged), tag: 1, in: ga, row: 1, rows: 2)
 
         section("4. 选择 U 盘（只列出 USB 磁盘）")
         diskPopup = NSPopUpButton(frame: NSRect(x: 40, y: y - 26, width: 460, height: 26)); v.addSubview(diskPopup); y -= 30
@@ -285,6 +298,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
             s += "补丁在内存里：车机重启 / 休眠后失效，把 U 盘再插一次即可恢复；不拔就一直有效"
         }
         return s
+    }
+
+    func radioSelftest() -> String {
+        radio200.performClick(nil)
+        let a = radioAMD.state == .on && radioFull.state == .on && radio200.state == .on && radio300.state == .off
+        radioVerify.performClick(nil)
+        let b = radioAMD.state == .on && radioVerify.state == .on && radioFull.state == .off && radio200.state == .on
+        radio300.performClick(nil)
+        let c = radio300.state == .on && radio200.state == .off && radioVerify.state == .on && radioAMD.state == .on
+        return "group1_kept=\(a) group2_kept=\(b) group3_kept=\(c) (all true = 三组互不影响)"
     }
 
     @objc func showTutorial() {
@@ -426,6 +449,9 @@ if let sp = shotPath {
     delegate.shotPath = sp
     DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { delegate.takeScreenshot() }
 } else if cliArg == "--selftest" {
-    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { print("GUI selftest ok"); exit(0) }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+        print("GUI selftest: " + delegate.radioSelftest())
+        exit(0)
+    }
 }
 app.run()
