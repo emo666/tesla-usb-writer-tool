@@ -15,8 +15,9 @@
 
 | 文件 | 平台 | 用法 |
 |---|---|---|
+| `dist/Tesla USB 刷写工具_全平台(Mac+Win).zip` | Mac + Windows 合并包 | 解压一次即用：Mac 双击 `.app`；Windows 双击 `Tesla USB 刷写工具.bat`（单文件） |
 | `dist/Tesla USB 刷写工具_Mac.zip` | macOS 12+（Apple Silicon / Intel） | 解压 → 双击 `Tesla USB 刷写工具.app` → 输入管理员密码 |
-| `dist/Tesla USB 刷写工具_Windows.zip` | Windows 10 / 11 | 解压后**整个文件夹放一起** → 双击 `TeslaUsbWriter.bat`（自动请求管理员权限） |
+| `dist/Tesla USB 刷写工具_Windows.zip` | Windows 10 / 11 | 解压 → 双击 `Tesla USB 刷写工具.bat`（单文件，自动请求管理员权限） |
 
 校验：`dist/SHA256SUMS.txt`
 

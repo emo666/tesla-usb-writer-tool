@@ -400,7 +400,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
     // 200.11：调用内置 make_usb.py
     func write200(disk: UsbDisk, verify: Bool) {
         guard let res = resURL("") else { self.finish(false, tail: "资源目录缺失"); return }
-        let payload = verify ? res.appendingPathComponent("payload20011-verify") : res.appendingPathComponent("payload20011-full")
+        let payload = verify ? res.appendingPathComponent("payload20011-verify/tesla-eap") : res.appendingPathComponent("payload20011-full/tesla-eap")
         guard let mk = resURL("make_usb.py") else { self.finish(false, tail: "缺少 make_usb.py"); return }
         // 检查 python3
         let (prc, _) = run(["/usr/bin/python3", "-c", "import plistlib"])
