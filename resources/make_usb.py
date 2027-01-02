@@ -149,9 +149,11 @@ def main():
     if total > 600 * 1024 ** 3:
         die("磁盘超过 600GB，疑似硬盘，拒绝")
 
-    # 分区大小：留 ≥128MB 尾部未分配；分区本身 512MB 足够（payload 很小），U 盘小时用 total-128
+    # 分区大小：整盘尽量都用上（FAT32 上限 32000MB），尾部留 64MB 给 N-2 扇区（与社区已验证的布局一致）
     total_mb = total // (1024 * 1024)
-    part_mb = min(512, max(256, total_mb - 128))
+    part_mb = min(total_mb - 64, 32000)
+    if part_mb < 256:
+        die("U 盘容量过小（至少需要约 320MB）")
     if total_mb - part_mb < 64:
         die("U 盘容量不足，无法在尾部留出未分配区")
 
